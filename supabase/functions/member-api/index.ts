@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { simulateThunderSlot, THUNDER_SIZES } from '../_shared/thunder-slot.ts';
 
 const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-member-token', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Content-Type': 'application/json; charset=utf-8' };
 const url = Deno.env.get('SUPABASE_URL') || '', key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -547,6 +548,43 @@ Deno.serve(async (req) => {
     const { data: session } = await db.from('member_sessions').select('username').eq('token_hash', await digest(token)).gt('expires_at', new Date().toISOString()).maybeSingle();
     if (!token || !session || (username && username !== session.username)) return reply(401, { error: 'ä¼šå‘˜ä¼šè¯å·²å¤±æ•ˆï¼Œè¯·é‡æ–°ç™»å½•' });
     const member = session.username;
+    if (action === 'thunder_slot_spin') {
+      const requestId = text(body.requestId, 80), sizeIndex = Number(body.sizeIndex), multiplier = Number(body.multiplier);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)
+        || !Number.isInteger(sizeIndex) || sizeIndex < 0 || sizeIndex >= THUNDER_SIZES.length
+        || !Number.isInteger(multiplier) || multiplier < 1 || multiplier > 10) {
+        return reply(400, { error: '雷神之怒下注参数无效' });
+      }
+      const seedBytes = crypto.getRandomValues(new Uint32Array(1));
+      const seed = seedBytes[0] || 1;
+      const outcome = simulateThunderSlot(sizeIndex, multiplier, seed);
+      const { data, error } = await db.rpc('member_play_thunder_slot', {
+        p_username: member,
+        p_request_id: requestId,
+        p_size_index: sizeIndex,
+        p_multiplier: multiplier,
+        p_stake: outcome.stake,
+        p_payout: outcome.payout,
+        p_seed: seed,
+        p_outcome: { game: 'thunder_slot', ...outcome },
+      });
+      if (error) {
+        const message = String(error.message || '');
+        if (message.includes('insufficient balance')) return reply(409, { error: '余额不足' });
+        if (message.includes('request id conflict')) return reply(409, { error: '游戏请求编号冲突，请重试' });
+        throw error;
+      }
+      const settled = data?.outcome || outcome;
+      return reply(200, {
+        ok: true,
+        duplicate: Boolean(data?.duplicate),
+        balance: Number(data?.balance || 0),
+        payout: Number(data?.payout || 0),
+        seed: Number(settled.seed),
+        sizeIndex: Number(settled.sizeIndex),
+        multiplier: Number(settled.multiplier),
+      });
+    }
     if (action === 'mines_wager' || action === 'mines_cashout') {
       const game = text(body.game, 32), requestId = text(body.requestId, 80);
       const amount = Number(body.amount), mines = Number(body.mines || 0), safe = Number(body.safe || 0);
